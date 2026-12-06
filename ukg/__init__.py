@@ -1,5 +1,33 @@
+import calendar
+from datetime import datetime, date, timedelta
 import json
 import requests
+from time import sleep
+
+
+def split_by_month(start_date, end_date):
+    start = datetime.strptime(start_date, "%Y-%m-%d").date()
+    end = datetime.strptime(end_date, "%Y-%m-%d").date()
+
+    ranges = []
+    current = start
+
+    while current <= end:
+        last_day = calendar.monthrange(current.year, current.month)[1]
+        month_end = date(current.year, current.month, last_day)
+
+        range_end = min(month_end, end)
+
+        ranges.append(
+            (
+                current.strftime("%Y-%m-%d"),
+                range_end.strftime("%Y-%m-%d"),
+            )
+        )
+
+        current = range_end + timedelta(days=1)
+
+    return ranges
 
 
 class UKG:
@@ -47,24 +75,68 @@ class UKG:
         response = requests.get(url, headers=self._headers())
         data = response.json()
         if "items" not in data:
-            print(data)
+            print("[ukg]", data)
             raise Exception("[ukg] missing items in response")
         items = data["items"]
         return items
 
-    def get_cost_centers(self):
-        print("[ukg] getting cost centers")
+    def get_cost_center_lists(self):
+        print("[ukg] getting cost center lists")
+
         # yes, the pipe is required. yes, that's crazy.
-        url = f"{self.host}/ta/rest/v2/companies/|{self.company}/config/cost-centers?tree_index=0"
+        url = f"{self.host}/ta/rest/v2/companies/|{self.company}/config/cost-centers/lists"
         print("[ukg] GET " + url)
 
         response = requests.get(url, headers=self._headers())
 
         data = response.json()
 
+        if "cost_center_lists" not in data:
+            raise Exception("[ukg] cost_center_lists missing in response data")
+
+        return data["cost_center_lists"]
+
+    def get_cost_centers(self, tree_index=0):
+        print("[ukg] getting cost centers")
+
+        if tree_index is None:
+            raise Exception("[ukg] missing tree_index")
+
+        # yes, the pipe is required. yes, that's crazy.
+        url = f"{self.host}/ta/rest/v2/companies/|{self.company}/config/cost-centers?tree_index={tree_index}"
+        print("[ukg] GET " + url)
+
+        response = requests.get(url, headers=self._headers())
+
+        data = response.json()
+
+        if "cost_centers" not in data:
+            print("[ukg]", data)
+            raise Exception("[ukg] cost_centers missing from response data")
+
         cost_centers = data["cost_centers"]
 
         return cost_centers
+
+    # gets all the tree index numbers that are actively being used
+    def get_tree_indices(self):
+        tree_indices = set()
+        for cost_center in self.get_cost_center_lists():
+            tree_indices.add(cost_center["tree_index"])
+
+        results = list(sorted(list(tree_indices)))
+
+        return results
+
+    def get_all_cost_centers(self):
+        tree_indices = self.get_tree_indices()
+        results = []
+        for tree_index in tree_indices:
+            cost_centers = self.get_cost_centers(tree_index=tree_index)
+            for cost_center in cost_centers:
+                cost_center["tree_index"] = tree_index
+                results.append(cost_center)
+        return results
 
     def get_employees(self):
         print("[ukg] getting employees")
@@ -78,12 +150,171 @@ class UKG:
         data = response.json()
 
         if "employees" not in data:
-            print(data)
+            print("[ukg]", data)
             raise Exception("[ukg] 'employees' not in data")
 
         employees = data["employees"]
 
         return employees
+
+    def get_time_entry_sets(self, start_date, end_date):
+        print(f"[ukg] getting time entry sets from {start_date} to {end_date}")
+
+        # yes, the pipe is required. yes, that's crazy.
+        url = f"{self.host}/ta/rest/v2/companies/|{self.company}/time-entries"
+        print("[ukg] GET " + url)
+
+        params = {"start_date": start_date, "end_date": end_date}
+        response = requests.get(url, headers=self._headers(), params=params)
+
+        data = response.json()
+
+        if "time_entry_sets" not in data:
+            print("[ukg]", data)
+            raise Exception("[ukg] 'time_entry_sets' not in data")
+
+        return data["time_entry_sets"]
+
+    def get_time_offs(self):
+        print("[ukg] getting time_offs")
+
+        # yes, the pipe is required. yes, that's crazy.
+        url = f"{self.host}/ta/rest/v1/company/timeoffs"
+        print("[ukg] GET " + url)
+
+        params = {
+            "company": self.company,
+        }
+
+        response = requests.get(url, headers=self._headers(), params=params)
+
+        data = response.json()
+
+        if "time_offs" not in data:
+            print("[ukg]", data)
+            raise Exception("[ukg] 'time_offs' not in data")
+
+        return data["time_offs"]
+
+    def export_time_entries(self, start_date, end_date=None):
+
+        employees = self.get_employees()
+        employees_by_id = dict([(employee["id"], employee) for employee in employees])
+
+        all_cost_centers = self.get_all_cost_centers()
+        all_cost_centers_lookup = dict(
+            [
+                ((cost_center["tree_index"], cost_center["id"]), cost_center)
+                for cost_center in all_cost_centers
+            ]
+        )
+
+        time_offs = self.get_time_offs()
+        time_offs_by_id = dict([(time_off["id"], time_off) for time_off in time_offs])
+
+        if not start_date:
+            pass
+        if not end_date:
+            print("[ukg] using current date as end_date")
+            end_date = datetime.now().date().strftime("%Y-%m-%d")
+
+        start_datetime = datetime.strptime(start_date, "%Y-%m-%d")
+        end_datetime = datetime.strptime(end_date, "%Y-%m-%d")
+
+        # UKG doesn't let you request more than 31 days at a time,
+        # so we break things up by month when requesting more than 31 days
+        if (end_datetime - start_datetime).days <= 31:
+            time_pairs = [(start_date, end_date)]
+        else:
+            time_pairs = split_by_month(start_date, end_date)
+
+        results = []
+
+        for start_date, end_date in time_pairs:
+            print(f"[ukg] there are {len(results)} rows so far")
+            print("[ukg] sleeping for 2 seconds")
+            sleep(2)
+            time_entry_sets = self.get_time_entry_sets(
+                start_date=start_date, end_date=end_date
+            )
+
+            for time_entry_set in time_entry_sets:
+                employee = time_entry_set["employee"]
+                employee_account_id = employee["account_id"]
+                employee_record = employees_by_id[employee_account_id]
+
+                time_entry_set_start_date = time_entry_set["start_date"]
+                time_entry_set_end_date = time_entry_set["end_date"]
+
+                for time_entry in time_entry_set["time_entries"]:
+                    time_entry_cost_centers = time_entry.get("cost_centers", [])
+                    time_entry_cost_centers_names = []
+                    for cost_center in time_entry_cost_centers:
+                        cost_center_tree_index = cost_center["index"]
+                        cost_center_id = cost_center["value"]["id"]
+                        cost_center_lookup_key = (
+                            cost_center_tree_index,
+                            cost_center_id,
+                        )
+                        cost_center_name = all_cost_centers_lookup[
+                            cost_center_lookup_key
+                        ]["name"]
+                        time_entry_cost_centers_names.append(cost_center_name)
+                    time_entry_cost_centers_names = ",".join(
+                        time_entry_cost_centers_names
+                    )
+
+                    if time_entry.get("custom_fields"):
+                        print("custom_fields:", time_entry.get("custom_fields"))
+
+                    row = {
+                        "employee.account_id": employee_account_id,
+                        "employee.employee_id": employee_record["employee_id"],
+                        "employee.external_id": employee_record.get("external_id"),
+                        "employee.username": employee_record["username"],
+                        "employee.first_name": employee_record["first_name"],
+                        "employee.last_name": employee_record["last_name"],
+                        "employee.status": employee_record["status"],
+                        "time_entry_set_start_date": time_entry_set_start_date,
+                        "time_entry_set_end_date": time_entry_set_end_date,
+                        "id": time_entry["id"],
+                        "date": time_entry["date"],
+                        "type": time_entry["type"],
+                        "start_time": time_entry.get("start_time"),
+                        "end_time": time_entry.get("end_time"),
+                        "total": time_entry.get("total"),
+                        "time_off.id": time_entry.get("time_off", {}).get("id"),
+                        "time_off.name": time_offs_by_id.get(
+                            time_entry.get("time_off", {}).get("id"), {}
+                        ).get("name"),
+                        "pay_category.id": time_entry.get("pay_category", {}).get("id"),
+                        "premium_shift.id": time_entry.get("premium_shift", {}).get(
+                            "id"
+                        ),
+                        # convert to human readable form
+                        "cost_centers.names": time_entry_cost_centers_names,
+                        "custom_fields": time_entry.get("custom_fields"),
+                        "custom_decimal": time_entry.get("custom_decimal"),
+                        "approval_status": time_entry["approval_status"],
+                        "is_raw": time_entry["is_raw"],
+                        "is_calc": time_entry["is_calc"],
+                        "calc_start_time": time_entry.get("calc_start_time"),
+                        "calc_end_time": time_entry.get("calc_end_time"),
+                        "calc_total": time_entry.get(
+                            "calc_total"
+                        ),  # total calculated time in milliseconds
+                        "calc_pay_category.id": time_entry.get(
+                            "calc_pay_category", {}
+                        ).get("id"),
+                        "calc_premium_shift.id": time_entry.get(
+                            "calc_premium_shift", {}
+                        ).get("id"),
+                        "piecework": time_entry.get("piecework"),
+                        "amount": time_entry.get("amount"),
+                    }
+                    results.append(row)
+
+        return results
 
     def export_employees(self):
         rows = []
@@ -238,6 +469,9 @@ class UKG:
 
     def lookup_security_profiles(self):
         return self.lookup_profiles("security-profiles")
+
+    def lookup_time_off_planning_profiles(self):
+        return self.lookup_profiles("time-off-planning-profiles")
 
     def lookup_timesheet_profiles(self):
         return self.lookup_profiles("timesheet-profiles")
