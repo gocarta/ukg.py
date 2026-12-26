@@ -66,6 +66,7 @@ class UKG:
             "api-key": self.api_key,
         }
         response = requests.post(url, headers=headers, json=data)
+        response.raise_for_status()
         data = response.json()
         token = data["token"]
         self.token = token

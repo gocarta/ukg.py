@@ -21,7 +21,7 @@ ukg = UKG(
     company=UKG_COMPANY,
     username=UKG_USERNAME,
     password=UKG_PASSWORD,
-    api_key=UKG_API_KEY
+    api_key=UKG_API_KEY,
 )
 
 ukg.login()
